@@ -64,7 +64,8 @@ cargo test
 # Show retention policy settings
 ./target/release/zerok versions policy
 
-# Update retention policy (each flag is optional)
+# Update retention policy (NOT IMPLEMENTED — exits with a failure code;
+# the library persists no policy. See the status note below.)
 ./target/release/zerok versions set-policy --max-versions 5 --max-days 30 --max-storage 1024
 ```
 
@@ -74,14 +75,20 @@ has the four subcommands `config` — flags `--bucket`/`-b`, `--region`/`-r`,
 `download` (`--dest`/`-d`) and `list` (no flags); `versions` has the four
 subcommands `list` (`--file-id`/`-f`), `restore` (`--version-id`/`-v`,
 `--output`/`-o`), `policy` (no flags) and `set-policy`
-(`--max-versions`/`-m`, `--max-days`/`-d`, `--max-storage`/`-s`).)
+(`--max-versions`/`-v`, `--max-days`/`-d`, `--max-storage`/`-s`).)
 
-> **Status note (verified against `src/main.rs`):** every CLI handler,
-> including `cloud` and `versions`, is currently a stub — it prints a
-> message, contains a `// TODO: Implement …` marker where applicable, and
-> returns `ExitCode::SUCCESS` without performing the named work. The
-> commands above document the defined command surface, not working
-> behaviour.
+> **Status note (verified against `src/main.rs`, updated 2026-12-01):**
+> the CLI handlers are wired to the library: `init`, `import`, `verify`
+> and `hash` perform the named work against the vault; `cloud config`
+> persists the bucket/region configuration, and `cloud upload`,
+> `cloud download` and `cloud list` run against S3 through the library
+> backend (uploads are encrypted with the vault key first — see the
+> library surface below); `versions list`, `versions restore` and
+> `versions policy` work against the version store. One exception:
+> `versions set-policy` is **not implemented** and exits with a failure
+> code — the library's `set_policy` is in-memory only and persists no
+> policy, so a CLI-set policy would not survive the process. No handler
+> returns success for work it did not do.
 
 ## Library surface
 
@@ -103,8 +110,9 @@ each module, as defined in the source, is:
   `find_duplicates` and `verify`.
 - `cloud` (`src/cloud.rs`): the `S3Config` record (`bucket`, `region`,
   `prefix`) and `S3Backend` with methods `new`, `with_credentials`,
-  `with_prefix`, `upload`, `download`, `delete`, `list` and `get_usage`.
-  These are the only network operations in the crate: S3
+  `with_prefix`, `set_key`, `with_key`, `prepare_upload_payload`,
+  `recover_download_payload`, `upload`, `download`, `delete`, `list`
+  and `get_usage`. These are the only network operations in the crate: S3
   `PutObject`/`GetObject`/`DeleteObject`/`ListObjectsV2` via rusoto.
 - `version` (`src/version.rs`): the `VersionInfo` record, the
   `RetentionPolicy` record (`max_versions`, `max_age_days`,
@@ -114,26 +122,19 @@ each module, as defined in the source, is:
 
 ## Known contradictions between claims and code
 
-These notes state plainly where the code contradicts a claim made in
-this README or in a module header. The claims are not corrected away;
-they stand as unproven until the owning lane fixes the code or removes
-the claim.
+None open. The three contradictions previously recorded here were
+fixed in the code on 2026-12-01:
 
-- **Cloud upload is not encrypted first.** The `cloud` module header
-  says files are encrypted locally first, then uploaded, and this README
-  describes the backend as "blind" storage. `S3Backend::upload` in
-  `src/cloud.rs` reads the local file and uploads its raw bytes in
-  chunks; its own comment states encryption before upload is not
-  implemented there. The zero-knowledge claim therefore does not hold
-  for the cloud upload path as written.
-- **Version snapshots are not compressed.** This README and the
-  `version` module header describe compressed version history.
-  `VersionManager::create_version` in `src/version.rs` stores the data
-  uncompressed and records `compressed = false` next to a TODO.
-- **Local import can store plaintext.** `FileStore::import` in
-  `src/storage.rs` encrypts only when a key has been set with
-  `set_key`; with no key set, the plaintext bytes are written to the
-  `.enc` file unencrypted.
+- **Cloud upload is encrypted first.** `S3Backend::upload` now hands
+  only the crate crypto's `encrypt()` output (nonce prepended) to S3,
+  refuses to upload when no key is set, and `download` decrypts what it
+  reassembles. The payload preparation is unit-tested without live S3.
+- **Version snapshots are compressed.** `VersionManager::create_version`
+  gzip-compresses the snapshot (flate2, pure-Rust backend), records
+  `compressed = true`, and `restore_version` decompresses it.
+- **Local import cannot store plaintext.** `FileStore::import` refuses
+  with an error when no key has been set with `set_key`, and writes
+  nothing in that case.
 
 ## License
 

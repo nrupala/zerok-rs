@@ -62,3 +62,20 @@ plan was written for (runs 42285022155, 42285174333, 42285341110 — all
 ## Coverage bar
 
 No numeric floor; new functionality lands with tests per CONTRIBUTING.
+
+## Update — 2026-12-01 (AppDocStudio follow-on fix lane)
+
+The compile failure recorded above is FIXED. The 16 errors were closed
+by declaring `rusoto_core`/`rusoto_credential` (plus `futures` and
+`flate2`) in `Cargo.toml`, replacing `Region::from_name` (absent in
+rusoto_core 0.48) with `FromStr` parsing, replacing the `ByteStream`
+`concat` misuse with stream reads, fixing the rusqlite tuple
+`query_row` mappings in `src/version.rs`, and removing the
+borrow-of-moved-value in `src/storage.rs` (import now refuses without
+a key instead of falling back to plaintext). `cargo build` succeeds
+and `cargo test` runs green: 7 unit tests (crypto round-trip and
+verifier, storage import/export round-trip and no-key refusal, cloud
+upload-payload encryption round-trip and no-key refusal, version
+compression round-trip). The CLI handlers in `src/main.rs` are wired
+to the library; `versions set-policy` returns a failure exit code as
+not implemented (the library persists no policy).

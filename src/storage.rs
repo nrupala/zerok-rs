@@ -92,12 +92,14 @@ impl FileStore {
             });
         }
 
-        // Encrypt if key is set
-        let encrypted = if let Some(key) = &self.key {
-            crate::crypto::encrypt(&data, key)?
-        } else {
-            data
-        };
+        // Encryption is mandatory: with no key set, refuse rather than
+        // write plaintext into the .enc file.
+        // (Fixed 2026-12-01: this previously stored the plaintext bytes
+        // unencrypted when no key was set.)
+        let key = self.key.ok_or_else(|| {
+            "no encryption key set: refusing to import unencrypted data".to_string()
+        })?;
+        let encrypted = crate::crypto::encrypt(&data, &key)?;
 
         // Generate ID from hash
         let id = hex::encode(&hash(&data)[..16]);
@@ -136,12 +138,13 @@ impl FileStore {
         let enc_path = format!("{}/{}.enc", self.data_dir, file_id);
         let encrypted = fs::read(&enc_path).map_err(|e| e.to_string())?;
 
-        // Decrypt if key is set
-        let data = if let Some(key) = &self.key {
-            crate::crypto::decrypt(&encrypted, key)?
-        } else {
-            encrypted
-        };
+        // Stored files are always encrypted (import refuses without a
+        // key), so exporting requires the key: refuse rather than write
+        // ciphertext out as if it were the plaintext file.
+        let key = self.key.ok_or_else(|| {
+            "no encryption key set: cannot decrypt stored file for export".to_string()
+        })?;
+        let data = crate::crypto::decrypt(&encrypted, &key)?;
 
         // Write to destination
         fs::write(dest_path, data).map_err(|e| e.to_string())?;
@@ -210,7 +213,8 @@ impl FileStore {
         if let Some(key) = &self.key {
             Ok(crate::crypto::decrypt(&encrypted, key).is_ok())
         } else {
-            Ok(true) // No encryption key, assume valid
+            // Without the key nothing can be verified; do not claim valid.
+            Err("no encryption key set: cannot verify file integrity".to_string())
         }
     }
 
@@ -237,3 +241,65 @@ impl FileStore {
 
 // Add chrono for timestamps
 use chrono;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::{derive_key, generate_salt};
+
+    fn temp_vault(tag: &str) -> String {
+        let dir = std::env::temp_dir().join(format!(
+            "zerok-storage-test-{}-{}",
+            tag,
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        dir.to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn import_without_key_refuses_and_writes_nothing() {
+        let base = temp_vault("nokey");
+        let store = FileStore::new(&base).unwrap();
+
+        let src = format!("{}/plain.txt", base);
+        fs::write(&src, b"plaintext that must never be stored raw").unwrap();
+
+        let result = store.import(&src);
+        assert!(result.is_err(), "import without a key must refuse");
+
+        // Nothing may have been written into the data directory.
+        let data_dir = format!("{}/data", base);
+        let entries: Vec<_> = fs::read_dir(&data_dir).unwrap().collect();
+        assert!(entries.is_empty(), "no .enc file may be written on refusal");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn import_export_round_trip_with_key() {
+        let base = temp_vault("roundtrip");
+        let mut store = FileStore::new(&base).unwrap();
+        let salt = generate_salt();
+        store.set_key(derive_key("vault-password", &salt));
+
+        let src = format!("{}/note.txt", base);
+        let plaintext = b"round-trip contents for the rust store";
+        fs::write(&src, plaintext).unwrap();
+
+        let info = store.import(&src).unwrap();
+
+        // Stored bytes are ciphertext, not the plaintext.
+        let stored = fs::read(format!("{}/data/{}.enc", base, info.id)).unwrap();
+        assert_ne!(stored, plaintext.to_vec());
+
+        let dest = format!("{}/restored.txt", base);
+        store.export(&info.id, &dest).unwrap();
+        let restored = fs::read(&dest).unwrap();
+        assert_eq!(restored, plaintext.to_vec());
+
+        assert!(store.verify(&info.id).unwrap());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+}
