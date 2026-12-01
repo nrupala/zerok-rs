@@ -206,6 +206,10 @@ fn collect_files(path: &std::path::Path) -> Result<Vec<std::path::PathBuf>, Stri
     Ok(out)
 }
 
+/// Initialize a new vault at `path`: prompt for the password when none
+/// is supplied, generate a salt, derive the key, and write salt.bin and
+/// verifier.bin, then create the file store and the version manager.
+/// Refuses when a vault already exists at the path.
 fn run_init(path: &str, password: Option<&str>) -> Result<(), String> {
     if std::path::Path::new(&format!("{}/salt.bin", path)).exists() {
         return Err(format!("vault already exists at {}", path));
@@ -229,6 +233,11 @@ fn run_init(path: &str, password: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// Import the file (or every file under the directory) at `source`
+/// into the vault at `path`: prompt for the password, authenticate it
+/// via the stored verifier, and import each collected file with the
+/// derived key. Returns an error when no files are found or when any
+/// import fails.
 fn run_import(source: &str, path: &str, dedup: bool) -> Result<(), String> {
     let pwd = prompt_password(None)?;
     let key = load_key(path, &pwd)?;
@@ -264,6 +273,10 @@ fn run_import(source: &str, path: &str, dedup: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Verify every file in the vault at `path`: authenticate the prompted
+/// password, then check each stored file's integrity with the derived
+/// key, printing per-file status unless `quiet` is set. Returns an
+/// error when any file is corrupted.
 fn run_verify(path: &str, quiet: bool) -> Result<(), String> {
     let pwd = prompt_password(None)?;
     let key = load_key(path, &pwd)?;
@@ -299,6 +312,10 @@ fn run_verify(path: &str, quiet: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Scan the files under `source`, group them by SHA-256 content hash,
+/// and print each duplicate group. When `move_to` is given, every file
+/// after the first in each group is moved there, refusing to overwrite
+/// an existing destination file.
 fn run_hash(source: &str, move_to: Option<String>) -> Result<(), String> {
     let files = collect_files(std::path::Path::new(source))?;
 
@@ -358,12 +375,19 @@ struct CloudConfig {
     region: String,
 }
 
+/// Load the saved cloud configuration (bucket and region) written by
+/// `cloud config`. Fails with a "cloud not configured" error when the
+/// config file is missing or cannot be parsed.
 fn load_cloud_config() -> Result<CloudConfig, String> {
     let text = std::fs::read_to_string(CLOUD_CONFIG_PATH)
         .map_err(|_| "cloud not configured (run `zerok cloud config` first)".to_string())?;
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
+/// Build the S3 backend for a cloud configuration: use the
+/// AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY environment credentials
+/// when both are set and non-empty, and otherwise build the backend
+/// without explicit credentials.
 fn make_backend(cfg: &CloudConfig) -> S3Backend {
     match (
         std::env::var("AWS_ACCESS_KEY_ID"),
@@ -376,6 +400,11 @@ fn make_backend(cfg: &CloudConfig) -> S3Backend {
     }
 }
 
+/// Upload every stored (.enc) file in the vault at `path` to S3:
+/// authenticate the prompted password, set the derived key on the
+/// backend so uploads are encrypted first, and upload each file under
+/// its file stem as the remote key. Fails when the vault holds no
+/// .enc files.
 fn run_cloud_upload(path: &str) -> Result<(), String> {
     let cfg = load_cloud_config()?;
     let pwd = prompt_password(None)?;
@@ -406,6 +435,10 @@ fn run_cloud_upload(path: &str) -> Result<(), String> {
     })
 }
 
+/// Download all remote backups into `<dest>/data`: authenticate the
+/// prompted password against the destination vault, list the remote
+/// keys, and download each one to a local .enc file, decrypting the
+/// encrypted payload on the way.
 fn run_cloud_download(dest: &str) -> Result<(), String> {
     let cfg = load_cloud_config()?;
     let pwd = prompt_password(None)?;
@@ -433,6 +466,8 @@ fn run_cloud_download(dest: &str) -> Result<(), String> {
     })
 }
 
+/// List the remote backup keys held under the configured bucket
+/// prefix, printing a "no backups" message when there are none.
 fn run_cloud_list() -> Result<(), String> {
     let cfg = load_cloud_config()?;
     let backend = make_backend(&cfg);
@@ -449,6 +484,11 @@ fn run_cloud_list() -> Result<(), String> {
     Ok(())
 }
 
+/// Entry point: parse the CLI and dispatch to the command handlers,
+/// mapping each handler's result to a SUCCESS or FAILURE exit code.
+/// The `versions set-policy` arm is the one deliberate exception among
+/// the handlers: it reports not-implemented and fails rather than
+/// pretending success.
 fn main() -> ExitCode {
     let cli = Cli::parse();
 

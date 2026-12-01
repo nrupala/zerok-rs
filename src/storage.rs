@@ -19,6 +19,12 @@ pub struct FileInfo {
 }
 
 /// File store for encrypted file management
+///
+/// Keeps file metadata in a SQLite database (`store.db`) and the
+/// encrypted file bodies as `<id>.enc` files in the vault's `data`
+/// directory. The encryption key is optional at construction, but
+/// import, export, and verify all refuse to run without one, so
+/// plaintext is never written to the store.
 pub struct FileStore {
     db: Connection,
     data_dir: String,
@@ -218,6 +224,9 @@ impl FileStore {
         }
     }
 
+    /// Guess a file's MIME type from its extension, covering common
+    /// image, document, audio, video, text, and archive types; unknown
+    /// or missing extensions fall back to application/octet-stream.
     fn guess_mime(&self, filename: &str) -> String {
         let ext = Path::new(filename)
             .extension()
@@ -247,6 +256,8 @@ mod tests {
     use super::*;
     use crate::crypto::{derive_key, generate_salt};
 
+    /// Return a unique temporary vault path for a storage test,
+    /// removing any leftover directory from a previous run first.
     fn temp_vault(tag: &str) -> String {
         let dir = std::env::temp_dir().join(format!(
             "zerok-storage-test-{}-{}",
@@ -257,6 +268,8 @@ mod tests {
         dir.to_string_lossy().to_string()
     }
 
+    /// Importing without an encryption key must fail and must leave
+    /// the data directory empty: no plaintext .enc file is written.
     #[test]
     fn import_without_key_refuses_and_writes_nothing() {
         let base = temp_vault("nokey");
@@ -276,6 +289,9 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    /// With a key set, import stores ciphertext (not the plaintext),
+    /// export restores the exact original bytes, and verify reports
+    /// the stored file as intact.
     #[test]
     fn import_export_round_trip_with_key() {
         let base = temp_vault("roundtrip");

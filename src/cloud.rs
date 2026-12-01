@@ -29,6 +29,11 @@ pub struct S3Config {
 }
 
 /// S3 Backend for blind storage
+///
+/// Holds the S3 client, the bucket configuration, and the optional
+/// vault encryption key. The backend is "blind": uploads are encrypted
+/// locally before any bytes reach S3, and downloads are decrypted
+/// locally after reassembly, so S3 only ever stores ciphertext.
 pub struct S3Backend {
     client: S3Client,
     config: S3Config,
@@ -332,6 +337,9 @@ mod tests {
     use super::*;
     use crate::crypto::{derive_key, generate_salt};
 
+    /// The upload payload for known plaintext is ciphertext: it differs
+    /// from the plaintext, does not contain it, and decrypts back to the
+    /// original bytes through recover_download_payload.
     #[test]
     fn upload_payload_is_ciphertext_and_recovers() {
         let salt = generate_salt();
@@ -356,6 +364,9 @@ mod tests {
         assert_eq!(recovered, plaintext.to_vec());
     }
 
+    /// Without a key set, both preparing an upload payload and
+    /// recovering a download payload fail, so plaintext can never be
+    /// handed to S3 by mistake.
     #[test]
     fn upload_payload_refused_without_key() {
         let backend = S3Backend::new("test-bucket", "us-east-1");

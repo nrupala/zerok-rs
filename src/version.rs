@@ -16,6 +16,10 @@ pub struct VersionInfo {
 }
 
 /// Version retention policy settings
+///
+/// Limits how many versions are kept per file, how old a version may
+/// get, and how much storage versions may occupy in total; the version
+/// manager's retention pass deletes versions that exceed them.
 #[derive(Debug, Clone)]
 pub struct RetentionPolicy {
     pub max_versions: u32,
@@ -24,6 +28,8 @@ pub struct RetentionPolicy {
 }
 
 impl Default for RetentionPolicy {
+    /// The default retention policy: keep at most 5 versions per file,
+    /// for at most 30 days, using at most 1024 MB of storage.
     fn default() -> Self {
         Self {
             max_versions: 5,
@@ -34,6 +40,11 @@ impl Default for RetentionPolicy {
 }
 
 /// Version manager for file version history
+///
+/// Stores gzip-compressed version snapshots as .dat files under the
+/// vault's `versions` directory, with their metadata (owning file,
+/// creation time, stored size, compressed flag) recorded in
+/// `versions.db`, and applies the retention policy to prune versions.
 pub struct VersionManager {
     db: Connection,
     data_dir: String,
@@ -316,6 +327,8 @@ fn decompress_data(data: &[u8]) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
 
+    /// Return a unique temporary vault path for a version test,
+    /// removing any leftover directory from a previous run first.
     fn temp_vault(tag: &str) -> String {
         let dir = std::env::temp_dir().join(format!(
             "zerok-version-test-{}-{}",
@@ -326,6 +339,10 @@ mod tests {
         dir.to_string_lossy().to_string()
     }
 
+    /// A created version records compressed = true with a stored size
+    /// smaller than a highly compressible payload, restore returns the
+    /// exact original bytes, and get_versions reports the version as
+    /// compressed.
     #[test]
     fn version_round_trip_is_compressed_and_restores() {
         let base = temp_vault("roundtrip");
