@@ -16,6 +16,10 @@ pub struct VersionInfo {
 }
 
 /// Version retention policy settings
+///
+/// Limits how many versions are kept per file, how old a version may
+/// get, and how much storage versions may occupy in total; the version
+/// manager's retention pass deletes versions that exceed them.
 #[derive(Debug, Clone)]
 pub struct RetentionPolicy {
     pub max_versions: u32,
@@ -24,6 +28,8 @@ pub struct RetentionPolicy {
 }
 
 impl Default for RetentionPolicy {
+    /// The default retention policy: keep at most 5 versions per file,
+    /// for at most 30 days, using at most 1024 MB of storage.
     fn default() -> Self {
         Self {
             max_versions: 5,
@@ -34,6 +40,11 @@ impl Default for RetentionPolicy {
 }
 
 /// Version manager for file version history
+///
+/// Stores gzip-compressed version snapshots as .dat files under the
+/// vault's `versions` directory, with their metadata (owning file,
+/// creation time, stored size, compressed flag) recorded in
+/// `versions.db`, and applies the retention policy to prune versions.
 pub struct VersionManager {
     db: Connection,
     data_dir: String,
@@ -82,17 +93,21 @@ impl VersionManager {
     /// Create a version snapshot of encrypted data
     pub fn create_version(&self, file_id: &str, encrypted_data: &[u8]) -> Result<VersionInfo, String> {
         let version_id = format!("{}_v{}", file_id, chrono::Utc::now().timestamp_millis());
-        
-        // Compress using gzip (simplified - would use flate2 in production)
-        let data = encrypted_data;
-        let compressed = false; // TODO: Implement compression
-        
+
+        // Compress for real (gzip via flate2's pure-Rust backend) and
+        // record compressed = true: the stored bytes are the compressed
+        // form, and restore_version decompresses them.
+        // (Fixed 2026-12-01: snapshots were previously stored raw with
+        // compressed = false despite the "compressed snapshots" claim.)
+        let data = compress_data(encrypted_data)?;
+        let compressed = true;
+
         let version_dir = format!("{}/{}", self.data_dir, file_id);
         fs::create_dir_all(&version_dir).map_err(|e| e.to_string())?;
-        
+
         // Save version data
         let version_path = format!("{}/{}.dat", version_dir, version_id);
-        fs::write(&version_path, data).map_err(|e| e.to_string())?;
+        fs::write(&version_path, &data).map_err(|e| e.to_string())?;
 
         // Store metadata
         self.db.execute(
@@ -141,15 +156,23 @@ impl VersionManager {
     /// Restore a specific version
     pub fn restore_version(&self, version_id: &str) -> Result<Vec<u8>, String> {
         // Get version metadata
-        let (file_id,): (String,) = self.db.query_row(
-            "SELECT file_id FROM versions WHERE id = ?",
+        let (file_id, compressed): (String, i32) = self.db.query_row(
+            "SELECT file_id, compressed FROM versions WHERE id = ?",
             [version_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         ).map_err(|e| e.to_string())?;
 
         // Read version data
         let version_path = format!("{}/{}/{}.dat", self.data_dir, file_id, version_id);
-        fs::read(&version_path).map_err(|e| e.to_string())
+        let stored = fs::read(&version_path).map_err(|e| e.to_string())?;
+
+        // Snapshots written by create_version are gzip-compressed;
+        // decompress them. Legacy uncompressed rows pass through as-is.
+        if compressed != 0 {
+            decompress_data(&stored)
+        } else {
+            Ok(stored)
+        }
     }
 
     /// Apply retention policy
@@ -244,7 +267,7 @@ impl VersionManager {
     /// Delete a specific version
     fn delete_version(&self, version_id: &str) -> Result<(), String> {
         // Get file_id for this version
-        let (file_id,): (String,) = self.db.query_row(
+        let file_id: String = self.db.query_row(
             "SELECT file_id FROM versions WHERE id = ?",
             [version_id],
             |row| row.get(0),
@@ -282,3 +305,68 @@ impl VersionManager {
 }
 
 use chrono;
+
+/// Compress data with gzip (flate2 pure-Rust backend).
+fn compress_data(data: &[u8]) -> Result<Vec<u8>, String> {
+    use std::io::Write;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(data).map_err(|e| e.to_string())?;
+    encoder.finish().map_err(|e| e.to_string())
+}
+
+/// Decompress gzip data produced by compress_data.
+fn decompress_data(data: &[u8]) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut decoder = flate2::read::GzDecoder::new(data);
+    let mut out = Vec::new();
+    decoder.read_to_end(&mut out).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Return a unique temporary vault path for a version test,
+    /// removing any leftover directory from a previous run first.
+    fn temp_vault(tag: &str) -> String {
+        let dir = std::env::temp_dir().join(format!(
+            "zerok-version-test-{}-{}",
+            tag,
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        dir.to_string_lossy().to_string()
+    }
+
+    /// A created version records compressed = true with a stored size
+    /// smaller than a highly compressible payload, restore returns the
+    /// exact original bytes, and get_versions reports the version as
+    /// compressed.
+    #[test]
+    fn version_round_trip_is_compressed_and_restores() {
+        let base = temp_vault("roundtrip");
+        let mgr = VersionManager::new(&base).unwrap();
+
+        // Highly compressible payload so compression is observable.
+        let payload = vec![b'A'; 4096];
+        let info = mgr.create_version("file1", &payload).unwrap();
+
+        assert!(info.compressed, "created version must record compressed = true");
+        assert!(
+            info.size < payload.len() as i64,
+            "stored (compressed) size {} must be smaller than payload {}",
+            info.size,
+            payload.len()
+        );
+
+        let restored = mgr.restore_version(&info.id).unwrap();
+        assert_eq!(restored, payload);
+
+        let versions = mgr.get_versions("file1").unwrap();
+        assert_eq!(versions.len(), 1);
+        assert!(versions[0].compressed);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+}

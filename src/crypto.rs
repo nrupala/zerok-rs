@@ -106,6 +106,8 @@ pub fn hash_string(s: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Encrypting a message with a derived key and decrypting the
+    /// result with the same key returns the original plaintext.
     #[test]
     fn test_encrypt_decrypt() {
         let salt = generate_salt();
@@ -118,6 +120,8 @@ mod tests {
         assert_eq!(decrypted, plaintext);
     }
 
+    /// A verifier created for a key validates that same key through
+    /// verify_password.
     #[test]
     fn test_verifier() {
         let salt = generate_salt();
