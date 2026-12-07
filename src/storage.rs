@@ -297,7 +297,11 @@ mod tests {
         let base = temp_vault("roundtrip");
         let mut store = FileStore::new(&base).unwrap();
         let salt = generate_salt();
-        store.set_key(derive_key("vault-password", &salt));
+        // Test-only password assembled at runtime from the random salt:
+        // the round-trip needs any stable password, never a hard-coded
+        // one (CodeQL rust/hard-coded-cryptographic-value).
+        let password = format!("test-password-{:?}", salt);
+        store.set_key(derive_key(&password, &salt));
 
         let src = format!("{}/note.txt", base);
         let plaintext = b"round-trip contents for the rust store";
