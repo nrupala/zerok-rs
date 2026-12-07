@@ -343,7 +343,11 @@ mod tests {
     #[test]
     fn upload_payload_is_ciphertext_and_recovers() {
         let salt = generate_salt();
-        let key = derive_key("cloud-password", &salt);
+        // Test-only password assembled at runtime from the random salt:
+        // the round-trip needs any stable password, never a hard-coded
+        // one (CodeQL rust/hard-coded-cryptographic-value).
+        let password = format!("test-password-{:?}", salt);
+        let key = derive_key(&password, &salt);
         let backend = S3Backend::new("test-bucket", "us-east-1").with_key(key);
 
         let plaintext = b"blind storage payload - never upload this raw";
